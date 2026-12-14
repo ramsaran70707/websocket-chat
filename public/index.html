@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Chat</title>
+  <style>
+    :root {
+      --bg: #0f1218; --panel: #161b24; --border: #252c39; --text: #e7eaf0; --muted: #8b93a7;
+      --accent: #7aa2ff; --mine: #22304d; --system: #6b7385;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; height: 100vh; display: flex; background: var(--bg); color: var(--text);
+           font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    aside { width: 240px; background: var(--panel); border-right: 1px solid var(--border);
+            display: flex; flex-direction: column; padding: 16px; gap: 18px; }
+    aside h2 { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+    .brand { font-weight: 700; font-size: 18px; }
+    .brand span { color: var(--accent); }
+    ul { list-style: none; margin: 6px 0 0; padding: 0; }
+    li { padding: 6px 10px; border-radius: 8px; cursor: default; display: flex; justify-content: space-between; }
+    #rooms li { cursor: pointer; }
+    #rooms li:hover { background: #1e2531; }
+    #rooms li.active { background: var(--mine); color: #fff; }
+    .count { color: var(--muted); font-size: 12px; }
+    .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #3ddc97; margin-right: 8px; }
+    #new-room { display: flex; gap: 6px; }
+    main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+    header { padding: 14px 20px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 10px; }
+    header h1 { margin: 0; font-size: 17px; }
+    #status { margin-left: auto; font-size: 12px; color: var(--muted); }
+    #log { flex: 1; overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 6px; }
+    .msg { max-width: 70%; padding: 8px 12px; border-radius: 12px; background: var(--panel); border: 1px solid var(--border);
+           align-self: flex-start; overflow-wrap: anywhere; }
+    .msg.mine { align-self: flex-end; background: var(--mine); border-color: #30436b; }
+    .msg .meta { font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+    .msg .meta b { color: var(--accent); font-weight: 600; }
+    .system { align-self: center; color: var(--system); font-size: 13px; }
+    #typing { height: 20px; padding: 0 20px; font-size: 12px; color: var(--muted); font-style: italic; }
+    form#composer { display: flex; gap: 10px; padding: 14px 20px; border-top: 1px solid var(--border); }
+    input { flex: 1; font: inherit; color: var(--text); background: #0b0e13; border: 1px solid var(--border);
+            border-radius: 10px; padding: 10px 12px; min-width: 0; }
+    input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+    button { font: inherit; border: 0; border-radius: 10px; padding: 10px 16px; background: var(--accent);
+             color: #0b1020; font-weight: 600; cursor: pointer; }
+    #join { position: fixed; inset: 0; background: rgba(5, 7, 10, .85); display: grid; place-items: center; }
+    #join form { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 26px;
+                 width: min(360px, 90vw); display: flex; flex-direction: column; gap: 12px; }
+    #join h2 { margin: 0 0 4px; }
+    #join p { margin: 0; color: var(--muted); font-size: 14px; }
+    #error { color: #ff7a8a; min-height: 18px; font-size: 13px; }
+    @media (max-width: 700px) { aside { display: none; } .msg { max-width: 90%; } }
+  </style>
+</head>
+<body>
+  <aside>
+    <div class="brand">◆ <span>Chat</span></div>
+    <section>
+      <h2>Rooms</h2>
+      <ul id="rooms"></ul>
+      <form id="new-room"><input id="room-input" placeholder="new-room" maxlength="32"><button>+</button></form>
+    </section>
+    <section>
+      <h2>Online</h2>
+      <ul id="users"></ul>
+    </section>
+  </aside>
+
+  <main>
+    <header><h1 id="room-title"># general</h1><span id="status">connecting…</span></header>
+    <div id="log" aria-live="polite"></div>
+    <div id="typing"></div>
+    <form id="composer"><input id="text" placeholder="Write a message…" autocomplete="off" maxlength="2000"><button>Send</button></form>
+  </main>
+
+  <div id="join">
+    <form>
+      <h2>Join the chat</h2>
+      <p>Pick a display name to get started.</p>
+      <input id="name" placeholder="Your name" maxlength="24" autofocus required>
+      <div id="error"></div>
+      <button>Join</button>
+    </form>
+  </div>
+
+  <script>
+    const $ = (s) => document.querySelector(s);
+    let ws, me = null, room = 'general', typingTimer, lastTyping = 0, retry = 0;
+    const typers = new Map();
+
+    function connect() {
+      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+      ws = new WebSocket(`${proto}://${location.host}/ws`);
+      ws.onopen = () => {
+        retry = 0;
+        $('#status').textContent = 'connected';
+        if (me) ws.send(JSON.stringify({ type: 'join', name: me, room }));   // rejoin after reconnect
+      };
+      ws.onclose = () => {
+        $('#status').textContent = 'reconnecting…';
+        setTimeout(connect, Math.min(10000, 500 * 2 ** retry++));           // exponential backoff
+      };
+      ws.onmessage = (e) => handle(JSON.parse(e.data));
+    }
+
+    function handle(m) {
+      switch (m.type) {
+        case 'welcome':
+          me = m.name; room = m.room;
+          $('#join').style.display = 'none';
+          $('#room-title').textContent = `# ${room}`;
+          $('#log').replaceChildren();
+          m.history.forEach(render);
+          renderUsers(m.users); renderRooms(m.rooms);
+          $('#text').focus();
+          break;
+        case 'message': case 'system': render(m); typers.delete(m.from); showTyping(); break;
+        case 'presence': renderUsers(m.users); break;
+        case 'rooms': renderRooms(m.rooms); break;
+        case 'typing':
+          typers.set(m.name, Date.now()); showTyping();
+          setTimeout(showTyping, 3100);
+          break;
+        case 'error':
+          if (!me || $('#join').style.display !== 'none') $('#error').textContent = m.error;
+          else render({ type: 'system', text: `⚠ ${m.error}` });
+          break;
+      }
+    }
+
+    function render(m) {
+      const log = $('#log');
+      const el = document.createElement('div');
+      if (m.type === 'system') {
+        el.className = 'system';
+        el.textContent = m.text;
+      } else {
+        el.className = 'msg' + (m.from === me ? ' mine' : '');
+        const meta = document.createElement('div');
+        meta.className = 'meta';
+        const who = document.createElement('b');
+        who.textContent = m.from;
+        meta.append(who, ' · ' + new Date(m.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+        const body = document.createElement('div');
+        body.textContent = m.text;                 // textContent: no HTML injection
+        el.append(meta, body);
+      }
+      const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+      log.appendChild(el);
+      if (atBottom) log.scrollTop = log.scrollHeight;
+    }
+
+    function renderUsers(users) {
+      $('#users').replaceChildren(...users.map((u) => {
+        const li = document.createElement('li');
+        const dot = document.createElement('span'); dot.className = 'dot';
+        const name = document.createElement('span'); name.append(dot, u + (u === me ? ' (you)' : ''));
+        li.append(name);
+        return li;
+      }));
+    }
+
+    function renderRooms(rooms) {
+      $('#rooms').replaceChildren(...rooms.map((r) => {
+        const li = document.createElement('li');
+        li.className = r.name === room ? 'active' : '';
+        const n = document.createElement('span'); n.textContent = `# ${r.name}`;
+        const c = document.createElement('span'); c.className = 'count'; c.textContent = r.users;
+        li.append(n, c);
+        li.onclick = () => ws.send(JSON.stringify({ type: 'switch', room: r.name }));
+        return li;
+      }));
+    }
+
+    function showTyping() {
+      const now = Date.now();
+      const names = [...typers].filter(([, t]) => now - t < 3000).map(([n]) => n);
+      $('#typing').textContent = names.length === 0 ? '' :
+        names.length === 1 ? `${names[0]} is typing…` : `${names.slice(0, 3).join(', ')} are typing…`;
+    }
+
+    $('#join form').onsubmit = (e) => {
+      e.preventDefault();
+      $('#error').textContent = '';
+      ws.send(JSON.stringify({ type: 'join', name: $('#name').value.trim(), room }));
+    };
+    $('#composer').onsubmit = (e) => {
+      e.preventDefault();
+      const text = $('#text').value.trim();
+      if (!text) return;
+      ws.send(JSON.stringify({ type: 'message', text }));
+      $('#text').value = '';
+    };
+    $('#text').oninput = () => {
+      if (Date.now() - lastTyping > 2000) {
+        lastTyping = Date.now();
+        ws.send(JSON.stringify({ type: 'typing' }));
+      }
+    };
+    $('#new-room').onsubmit = (e) => {
+      e.preventDefault();
+      const r = $('#room-input').value.trim().toLowerCase().replace(/[^a-z0-9-]/g, '-');
+      if (r) ws.send(JSON.stringify({ type: 'switch', room: r }));
+      $('#room-input').value = '';
+    };
+
+    connect();
+  </script>
+</body>
+</html>

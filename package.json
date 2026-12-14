@@ -1,0 +1,14 @@
+{
+  "name": "websocket-chat",
+  "version": "1.0.0",
+  "description": "Real-time multi-room chat with a WebSocket (RFC 6455) server implemented from scratch",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT"
+}
